@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KDD IDS Dynamic Analysis - Local Runner</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load React -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.js"></script>
+    <!-- Load Babel for JSX support -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/6.26.0/babel.min.js"></script>
+    <!-- Load Chart.js for visualization -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@3.7.0/dist/chart.min.js"></script>
+    <script>
+        // Set up Chart.js global access and register components
+        window.ChartJS = Chart;
+        if (typeof Chart === 'function' && typeof Chart.register === 'function') {
+            const { CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend } = Chart.controllers;
+            Chart.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend);
+        } else {
+             console.warn("Chart.js might not be fully loaded or available for component registration.");
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f9;
+        }
+    </style>
+</head>
+<body>
+
+<div id="root"></div>
+
+<script type="text/babel">
+    const { useState, useEffect } = React;
+
+    // --- Chart Logic Helper (Using pure Chart.js API) ---
+    const initAccuracyChart = (chartId, results) => {
+        if (!results || !document.getElementById(chartId)) return;
+
+        // Destroy existing chart if it exists
+        const oldChart = Chart.getChart(chartId);
+        if (oldChart) oldChart.destroy();
+
+        const ctx = document.getElementById(chartId).getContext('2d');
+        const labels = results.accuracies.map(item => item.model);
+        const data = results.accuracies.map(item => item.accuracy);
+
+        new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: 'Test Accuracy on KDDTest+',
+                    data: data,
+                    backgroundColor: [
+                        '#3b82f6', // RF
+                        '#10b981', // XGBoost
+                        '#ef4444', // Autoencoder
+                        '#f59e0b', // MLP
+                        '#8b5cf6'  // Ensemble
+                    ],
+                    borderColor: [
+                        '#2563eb',
+                        '#059669',
+                        '#dc2626',
+                        '#d97706',
+                        '#7c3aed'
+                    ],
+                    borderWidth: 1,
+                }],
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    y: {
+                        beginAtZero: false,
+                        min: 0.8,
+                        max: 1.0,
+                        title: { display: true, text: 'Accuracy' },
+                    },
+                },
+                plugins: {
+                    legend: { display: false },
+                    title: { display: true, text: 'Individual Model vs. Ensemble Accuracy' },
+                },
+            },
+        });
+    };
+    
+    // --- React Component ---
+    
+    // API endpoint must match your running Flask server.
+    const API_URL = 'http://localhost:5000/run-kdd-analysis'; 
+    
+    const App = () => {
+        const [results, setResults] = useState(null);
+        const [loading, setLoading] = useState(false);
+        const [error, setError] = useState(null);
+
+        // Effect to initialize the chart when results change
+        useEffect(() => {
+            if (results) {
+                initAccuracyChart('accuracyChart', results);
+            }
+        }, [results]);
+
+
+        const fetchAnalysis = async () => {
+            setLoading(true);
+            setError(null);
+            let currentDelay = 1000;
+            const maxRetries = 5;
+
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({ action: 'run_analysis' })
+                    });
+
+                    if (!response.ok) {
+                        const errorBody = await response.text();
+                        throw new Error(`Server returned HTTP status ${response.status}. Details: ${errorBody.substring(0, 100)}...`);
+                    }
+
+                    const data = await response.json();
+                    setResults(data);
+                    setLoading(false);
+                    return; // Success, exit loop
+                } catch (err) {
+                    console.error(`Attempt ${i + 1} failed:`, err);
+                    
+                    if (i < maxRetries - 1) {
+                        // Wait and retry
+                        await new Promise(resolve => setTimeout(resolve, currentDelay));
+                        currentDelay *= 2; 
+                    } else {
+                        // Final error message if all retries fail
+                        setError(`Failed to connect to the server. Please check: 1) Is the Flask server running? 2) Is the CORS package installed (pip install flask-cors)? Error: ${err.message}`);
+                        setLoading(false);
+                        return;
+                    }
+                }
+            }
+        };
+
+        const MetricCard = ({ title, value, unit = '', color = 'text-blue-600' }) => (
+            <div className="p-6 bg-white rounded-xl shadow-lg border border-gray-100 transition duration-300 hover:shadow-xl">
+                <p className={`text-5xl font-extrabold ${color}`}>{value}</p>
+                <p className="mt-2 text-sm font-medium text-gray-500">{title} {unit}</p>
+            </div>
+        );
+
+        const WeightItem = ({ model, weight }) => (
+            <div className="flex justify-between items-center p-3 bg-gray-50 rounded-lg border border-gray-200">
+                <span className="font-medium text-gray-700">{model}</span>
+                <span className="text-xl font-bold text-red-500">{weight}</span>
+            </div>
+        );
+
+        return (
+            <div className="min-h-screen bg-gray-100 p-4 md:p-8">
+                <div className="max-w-6xl mx-auto bg-white shadow-2xl rounded-2xl p-6 md:p-10">
+                    <header className="text-center mb-10 border-b pb-4">
+                        <h1 className="text-4xl md:text-5xl font-extrabold text-blue-800">
+                            KDD IDS Dynamic Analysis
+                        </h1>
+                        <p className="mt-2 text-xl text-gray-600">
+                            Running locally to communicate with Python Backend
+                        </p>
+                    </header>
+
+                    <div className="text-center mb-8">
+                        <button
+                            onClick={fetchAnalysis}
+                            disabled={loading}
+                            className="px-8 py-3 bg-indigo-600 text-white font-bold rounded-full shadow-lg hover:bg-indigo-700 disabled:bg-gray-400 transition transform hover:scale-[1.02] duration-200"
+                        >
+                            {loading ? 'Running Analysis on Server...' : 'Run KDD Analysis'}
+                        </button>
+                        <p className="mt-2 text-sm text-gray-500">
+                            (Fetching results from http://localhost:5000)
+                        </p>
+                    </div>
+
+                    {error && (
+                        <div className="p-4 mb-6 bg-red-100 border border-red-400 text-red-700 rounded-lg text-left font-medium">
+                            <p className='font-bold mb-1'>Connection Error Detected</p>
+                            <p>{error}</p>
+                            <p className='mt-2 text-sm'>
+                                **Troubleshooting Checklist:**
+                                <ul className='list-disc list-inside mt-1 ml-2'>
+                                    <li>Is your Flask server terminal open and showing `Running on http://127.0.0.1:5000`?</li>
+                                    <li>Did you install the CORS package? (Run: <code className="bg-red-200 p-0.5 rounded text-black">pip install flask-cors</code>)</li>
+                                    <li>Are there any Python Tracebacks in your server terminal? (If so, the ML code crashed.)</li>
+                                </ul>
+                            </p>
+                        </div>
+                    )}
+                    
+                    {loading && (
+                        <div className="flex justify-center items-center h-64">
+                            <svg className="animate-spin h-8 w-8 text-blue-500 mr-3" viewBox="0 0 24 24">
+                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            <span className="text-lg text-gray-600">Loading data and training models...</span>
+                        </div>
+                    )}
+
+                    {results && (
+                        <div className="space-y-10">
+                            {/* Metrics Summary */}
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                <MetricCard 
+                                    title="Ensemble Accuracy" 
+                                    value={results.ensemble_accuracy.toFixed(4)} 
+                                    color="text-indigo-600"
+                                />
+                                <MetricCard 
+                                    title="Ensemble AUC" 
+                                    value={results.ensemble_auc.toFixed(4)} 
+                                    color="text-green-600"
+                                />
+                                <MetricCard 
+                                    title="Best RF Weight" 
+                                    value={`${(results.best_weights.rf * 100).toFixed(0)}%`} 
+                                    color="text-blue-600"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                                {/* Accuracy Chart - uses standard canvas */}
+                                <div className="p-6 bg-gray-50 rounded-xl shadow-lg">
+                                    <h3 className="text-xl font-semibold text-gray-800 mb-4 border-b pb-2">Model Performance Comparison</h3>
+                                    <div className="h-96">
+                                        <canvas id="accuracyChart"></canvas>
+                                    </div>
+                                </div>
+                                
+                                {/* Weights List */}
+                                <div className="p-6 bg-gray-50 rounded-xl shadow-lg">
+                                    <h3 className="text-xl font-semibold text-gray-800 mb-4 border-b pb-2">Optimized Ensemble Weights</h3>
+                                    <p className="text-sm text-gray-600 mb-4">
+                                        Weights determined by optimizing against the validation set.
+                                    </p>
+                                    <div className="space-y-3">
+                                        {results.best_weights && Object.entries(results.best_weights).map(([model, weight]) => (
+                                            <WeightItem key={model} model={model.toUpperCase()} weight={(weight * 100).toFixed(1) + '%'} />
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            </div>
+        );
+    };
+
+    // Render the App component
+    ReactDOM.render(<App />, document.getElementById('root'));
+
+</script>
+</body>
+</html>
